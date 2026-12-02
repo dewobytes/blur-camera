@@ -84,11 +84,11 @@ with HandLandmarker.create_from_options(options) as landmarker:
                     break;
 
         if peace_detected:
-            frame = cv2.GaussianBlur(frame, (35, 35), 10)
+            frame = cv2.GaussianBlur(frame, (35, 35), 11)
 
             cv2.putText(
                 frame,
-                "Just Friend Sih",
+                "Just blur",
                 (20, 40),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 1,
