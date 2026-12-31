@@ -1,8 +1,12 @@
+
 import cv2
 import mediapipe as mp
 import os
 
-MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hand_landmarker.task")
+MODEL_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "hand_landmarker.task"
+)
 
 BaseOptions = mp.tasks.BaseOptions
 HandLandmarker = mp.tasks.vision.HandLandmarker
@@ -11,9 +15,15 @@ VisionRunningMode = mp.tasks.vision.RunningMode
 
 latest_result = None
 
+blur_mode = "OFF"
+last_gesture = None
+gesture_cooldown = 0
+
+
 def result_callback(result, output_image, timestamp_ms):
     global latest_result
     latest_result = result
+
 
 options = HandLandmarkerOptions(
     base_options=BaseOptions(model_asset_path=MODEL_PATH),
@@ -25,8 +35,9 @@ options = HandLandmarkerOptions(
     result_callback=result_callback
 )
 
-def is_peace_sign(hand_landmarks):
 
+# DETEKSI 2 JARI
+def is_peace_sign(hand_landmarks):
     lm = hand_landmarks
 
     index_up = lm[8].y < lm[6].y
@@ -36,71 +47,187 @@ def is_peace_sign(hand_landmarks):
 
     return index_up and middle_up and ring_down and pinky_down
 
+
+# DETEKSI 3 JARI
+def is_three_fingers(hand_landmarks):
+    lm = hand_landmarks
+
+    index_up = lm[8].y < lm[6].y
+    middle_up = lm[12].y < lm[10].y
+    ring_up = lm[16].y < lm[14].y
+    pinky_down = lm[20].y > lm[18].y
+
+    return index_up and middle_up and ring_up and pinky_down
+
+
+# PENGATURAN KAMERA
 DISPLAY_WIDTH = 520
 DISPLAY_HEIGHT = 405
-cap = cv2.VideoCapture(0)
 
-native_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-native_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-print(f"Resolusi native webcam: {native_width}x{native_height}")
-print(f"R: {DISPLAY_WIDTH}x{DISPLAY_HEIGHT}")
+CAMERA_INDEX = 0  # Ganti sesuai index webcam USB kamu
 
-WINDOW_NAME = 'Peace Sign v5'
+cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_DSHOW)
+
+if not cap.isOpened():
+    raise RuntimeError("Kamera tidak ditemukan!")
+
+face_cascade = cv2.CascadeClassifier(
+    cv2.data.haarcascades +
+    "haarcascade_frontalface_default.xml"
+)
+
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+print("Kamera berhasil dibuka!")
+print("Tekan Q untuk keluar.")
+
+WINDOW_NAME = "Camera Blur - Gesture Lock"
 cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_AUTOSIZE)
 
-print("=" * 50)
-print(" hello mf ")
-print("=" * 50)
-
 frame_timestamp = 0
-printed_actual_size = False
 
-with HandLandmarker.create_from_options(options) as landmarker:
-    while True:
-        ret, frame = cap.read()
-        if not ret:
-            print("Ada yang salah pas buka webcam!")
-            break
+try:
+    with HandLandmarker.create_from_options(options) as landmarker:
 
-        frame = cv2.flip(frame, 1)
+        while True:
 
-        frame = cv2.resize(frame, (DISPLAY_WIDTH, DISPLAY_HEIGHT))
+            ret, frame = cap.read()
 
-        if not printed_actual_size:
-            h, w = frame.shape[:2]
-            print(f"Ukuran frame setelah resize: {w}x{h}")
-            printed_actual_size = True
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+            if not ret:
+                print("Gagal membaca kamera!")
+                break
 
-        frame_timestamp += 33
-        landmarker.detect_async(mp_image, frame_timestamp)
-
-        peace_detected = False
-        if latest_result and latest_result.hand_landmarks:
-            for hand_lm in latest_result.hand_landmarks:
-                if is_peace_sign(hand_lm):
-                    peace_detected = True
-                    break;
-
-        if peace_detected:
-            frame = cv2.GaussianBlur(frame, (35, 35), 11)
-
-            cv2.putText(
+            frame = cv2.flip(frame, 1)
+            frame = cv2.resize(
                 frame,
-                "Just blur",
-                (20, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1,
-                (0, 255, 0),   # Warna hijau
-                2,
-                cv2.LINE_AA
+                (DISPLAY_WIDTH, DISPLAY_HEIGHT)
             )
 
-        cv2.imshow(WINDOW_NAME, frame)
+            # PROSES MEDIAPIPE
+            rgb_frame = cv2.cvtColor(
+                frame,
+                cv2.COLOR_BGR2RGB
+            )
 
-        if cv2.waitKey(1) & 0xFF == ord('q'):
-            break
+            mp_image = mp.Image(
+                image_format=mp.ImageFormat.SRGB,
+                data=rgb_frame
+            )
 
-cap.release()
-cv2.destroyAllWindows()
+            frame_timestamp += 33
+
+            landmarker.detect_async(
+                mp_image,
+                frame_timestamp
+            )
+
+            # DETEKSI GESTURE
+            detected_gesture = None
+
+            if latest_result and latest_result.hand_landmarks:
+
+                for hand_lm in latest_result.hand_landmarks:
+
+                    if is_three_fingers(hand_lm):
+                        detected_gesture = "FACE"
+                        break
+
+                    elif is_peace_sign(hand_lm):
+                        detected_gesture = "FULL"
+                        break
+
+            # GESTURE LOCK
+            if detected_gesture and gesture_cooldown == 0:
+
+                if detected_gesture != last_gesture:
+                    blur_mode = detected_gesture
+                    last_gesture = detected_gesture
+                    gesture_cooldown = 20
+
+            if gesture_cooldown > 0:
+                gesture_cooldown -= 1
+
+            if detected_gesture is None:
+                last_gesture = None
+
+            # 3 JARI = BLUR WAJAH
+            if blur_mode == "FACE":
+
+                gray = cv2.cvtColor(
+                    frame,
+                    cv2.COLOR_BGR2GRAY
+                )
+
+                faces = face_cascade.detectMultiScale(
+                    gray,
+                    scaleFactor=1.1,
+                    minNeighbors=5,
+                    minSize=(40, 40)
+                )
+
+                for (x, y, w, h) in faces:
+
+                    face = frame[y:y+h, x:x+w]
+
+                    blurred_face = cv2.GaussianBlur(
+                        face,
+                        (51, 51),
+                        30
+                    )
+
+                    frame[y:y+h, x:x+w] = blurred_face
+
+                cv2.putText(
+                    frame,
+                    "FACE BLUR - LOCKED",
+                    (20, 40),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7,
+                    (0, 255, 0),
+                    2
+                )
+
+            # 2 JARI = FULL SCREEN BLUR
+            elif blur_mode == "FULL":
+
+                frame = cv2.GaussianBlur(
+                    frame,
+                    (35, 35),
+                    11
+                )
+
+                cv2.putText(
+                    frame,
+                    "FULL SCREEN BLUR - LOCKED",
+                    (20, 40),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7,
+                    (0, 255, 0),
+                    2
+                )
+
+            # NORMAL MODE
+            else:
+
+                cv2.putText(
+                    frame,
+                    "NORMAL MODE",
+                    (20, 40),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7,
+                    (255, 255, 255),
+                    2
+                )
+
+            # TAMPILKAN MODE
+            cv2.imshow(WINDOW_NAME, frame)
+
+            # KELUAR DENGAN Q
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+
+finally:
+    cap.release()
+    cv2.destroyAllWindows()
+    print("Webcam berhasil ditutup.")
